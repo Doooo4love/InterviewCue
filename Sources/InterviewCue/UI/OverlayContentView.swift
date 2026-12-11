@@ -10,6 +10,11 @@ public struct OverlayContentView: View {
 
     /// Auto-follow state lives in an ObservableObject (the `@State` macro plugin is unavailable on CLT-only toolchains).
     private var scrollState: TeleprompterScrollState { viewModel.scrollState }
+    private var lang: ResolvedUILanguage { viewModel.contextStore.settings.uiLanguage.resolved }
+
+    private func L(_ zh: String, _ en: String) -> String {
+        AppLocalization.t(zh, en, lang: lang)
+    }
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -65,7 +70,7 @@ public struct OverlayContentView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 16)
-        .help("按住此处或窗口空白处拖动位置")
+        .help(L("按住此处或窗口空白处拖动位置", "Drag here or any empty area to move the window"))
     }
 
     private var topStatusBar: some View {
@@ -107,7 +112,7 @@ public struct OverlayContentView: View {
         let company = viewModel.contextStore.settings.companyName.trimmingCharacters(in: .whitespacesAndNewlines)
         let role = viewModel.contextStore.settings.roleTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let combined = [company, role].filter { !$0.isEmpty }.joined(separator: " · ")
-        let displayText = combined.isEmpty ? "点击⚙️配置公司岗位" : combined
+        let displayText = combined.isEmpty ? L("点击⚙️配置公司岗位", "Click ⚙️ to set role") : combined
 
         return Button {
             viewModel.openSetup()
@@ -122,7 +127,7 @@ public struct OverlayContentView: View {
                 .background(Color.white.opacity(0.08), in: Capsule())
         }
         .buttonStyle(.plain)
-        .help("打开面试背景与 Agent 配置")
+        .help(L("打开面试背景与 Agent 配置", "Open interview context & agent settings"))
     }
 
     private var asrCyclePill: some View {
@@ -141,7 +146,7 @@ public struct OverlayContentView: View {
             .background(Color.white.opacity(0.11), in: Capsule())
         }
         .buttonStyle(.plain)
-        .help("切换语音识别语言：\(viewModel.contextStore.settings.asrMode.displayName)")
+        .help(L("切换语音识别语言：\(viewModel.contextStore.settings.asrMode.displayName)", "Switch speech recognition language: \(viewModel.contextStore.settings.asrMode.displayName)"))
     }
 
     private var autoAnswerTogglePill: some View {
@@ -149,7 +154,7 @@ public struct OverlayContentView: View {
         return Button {
             viewModel.toggleAutoAnswerOnPause()
         } label: {
-            Text("自动作答")
+            Text(L("自动作答", "Auto"))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(enabled ? Color.green.opacity(0.95) : Color.white.opacity(0.55))
                 .padding(.horizontal, 7)
@@ -160,7 +165,9 @@ public struct OverlayContentView: View {
                 )
         }
         .buttonStyle(.plain)
-        .help(enabled ? "已开启：考官停顿后自动出提词" : "已关闭：需手动点击「立即回答」或按 ⌘⇧↩")
+        .help(enabled
+              ? L("已开启：考官停顿后自动出提词", "On: automatically answer when interviewer pauses")
+              : L("已关闭：需手动点击「立即回答」或按 ⌘⇧↩", "Off: click \"Answer\" or press ⌘⇧↩ manually"))
     }
 
     private var captureProtectionButton: some View {
@@ -178,7 +185,9 @@ public struct OverlayContentView: View {
                 )
         }
         .buttonStyle(.plain)
-        .help(protected ? "防录屏保护已开启：系统录屏/屏幕共享无法捕获本窗口（点击可切换）" : "防录屏保护已关闭：当前窗口可被录屏捕获（点击开启保护）")
+        .help(protected
+              ? L("防录屏保护已开启：系统录屏/屏幕共享无法捕获本窗口（点击可切换）", "Screen-capture hiding ON: hidden from standard screen share/recording (click to toggle)")
+              : L("防录屏保护已关闭：当前窗口可被录屏捕获（点击开启保护）", "Screen-capture hiding OFF: window is visible to screen capture (click to enable)"))
     }
 
     private var fontControlButtons: some View {
@@ -194,7 +203,7 @@ public struct OverlayContentView: View {
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
-            .help("缩小提词字体")
+            .help(L("缩小提词字体", "Decrease font size"))
 
             Button {
                 viewModel.adjustFontSize(delta: 1.5)
@@ -207,7 +216,7 @@ public struct OverlayContentView: View {
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
-            .help("放大提词字体")
+            .help(L("放大提词字体", "Increase font size"))
         }
     }
 
@@ -222,7 +231,7 @@ public struct OverlayContentView: View {
                 .background(Color.white.opacity(0.08), in: Circle())
         }
         .buttonStyle(.plain)
-        .help("配置公司岗位、个人简历与本地 Agent")
+        .help(L("配置公司岗位、个人简历与本地 Agent", "Configure company, role, resume & local agent"))
     }
 
     private var hideButton: some View {
@@ -236,7 +245,7 @@ public struct OverlayContentView: View {
                 .background(Color.white.opacity(0.08), in: Circle())
         }
         .buttonStyle(.plain)
-        .help("隐藏悬浮窗 (⌥Space)")
+        .help(L("隐藏悬浮窗 (⌥Space)", "Hide overlay (⌥Space)"))
     }
 
     // MARK: - 2. Interviewer Audio Strip
@@ -253,7 +262,7 @@ public struct OverlayContentView: View {
                 HStack(spacing: 4) {
                     Image(systemName: listening ? "waveform" : "waveform.and.mic")
                         .font(.system(size: 11, weight: .semibold))
-                    Text(listening ? "监听中" : "开始监听")
+                    Text(listening ? L("监听中", "Listening") : L("开始监听", "Listen"))
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(.white)
@@ -265,12 +274,12 @@ public struct OverlayContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("开始/暂停监听考官语音 (⌘⇧L)")
+            .help(L("开始/暂停监听考官语音 (⌘⇧L)", "Start/pause listening (⌘⇧L)"))
 
             AudioLevelMeterView(level: level, isListening: listening)
                 .frame(width: 34, height: 14)
 
-            Text(transcript.isEmpty ? "等待考官提问… (⌥Space 显隐 · ⌘⇧L 监听)" : transcript)
+            Text(transcript.isEmpty ? L("等待考官提问… (⌥Space 显隐 · ⌘⇧L 监听)", "Waiting for interviewer... (⌥Space hide · ⌘⇧L listen)") : transcript)
                 .font(.system(size: 11.5))
                 .foregroundStyle(transcript.isEmpty ? Color.white.opacity(0.45) : Color.white.opacity(0.88))
                 .lineLimit(2)
@@ -281,7 +290,7 @@ public struct OverlayContentView: View {
                 Button {
                     viewModel.cancelCurrentGeneration()
                 } label: {
-                    Text("停止")
+                    Text(L("停止", "Stop"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
@@ -293,7 +302,7 @@ public struct OverlayContentView: View {
                 Button {
                     viewModel.triggerImmediateAnswerFromLiveTranscript()
                 } label: {
-                    Text("立即回答 ⌘⏎")
+                    Text(L("立即回答 ⌘⏎", "Answer ⌘⏎"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.95))
                         .padding(.horizontal, 8)
@@ -301,13 +310,13 @@ public struct OverlayContentView: View {
                         .background(Color.white.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("立即针对当前语音/文本生成口语提词 (⌘⇧Return)")
+                .help(L("立即针对当前语音/文本生成口语提词 (⌘⇧Return)", "Generate spoken answer from live speech/input now (⌘⇧Return)"))
             }
 
             Button {
                 viewModel.audioService.clearTranscript()
             } label: {
-                Text("清空")
+                Text(L("清空", "Clear"))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.72))
                     .padding(.horizontal, 7)
@@ -348,7 +357,7 @@ public struct OverlayContentView: View {
                     Button {
                         viewModel.audioService.openScreenCaptureSettings()
                     } label: {
-                        Label("打开权限设置", systemImage: "gearshape")
+                        Label(L("打开权限设置", "Open Settings"), systemImage: "gearshape")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
@@ -360,7 +369,7 @@ public struct OverlayContentView: View {
                     Button {
                         viewModel.audioService.resetStaleScreenCaptureTCCAndRelaunch()
                     } label: {
-                        Label("清理旧授权并重启", systemImage: "arrow.clockwise.circle.fill")
+                        Label(L("清理旧授权并重启", "Reset Permission & Relaunch"), systemImage: "arrow.clockwise.circle.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 9)
@@ -450,7 +459,9 @@ public struct OverlayContentView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.down")
                                     .font(.system(size: 10, weight: .bold))
-                                Text(viewModel.isGenerating ? "回到最新回答（生成中）" : "回到最新回答")
+                                Text(viewModel.isGenerating
+                                     ? L("回到最新回答（生成中）", "Jump to Latest (Streaming)")
+                                     : L("回到最新回答", "Jump to Latest"))
                                     .font(.system(size: 11, weight: .semibold))
                             }
                             .foregroundStyle(.white)
@@ -474,7 +485,7 @@ public struct OverlayContentView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 6) {
-                Text("考官")
+                Text(L("考官", "Interviewer"))
                     .font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 5)
@@ -490,7 +501,7 @@ public struct OverlayContentView: View {
 
             switch entry.status {
             case .queued:
-                Text("排队中：上一题答完后自动回答（期间考官的补充会合并到这一题）")
+                Text(L("排队中：上一题答完后自动回答（期间考官的补充会合并到这一题）", "Queued: will answer automatically after the current one finishes (interjections merge here)"))
                     .font(.system(size: 12))
                     .italic()
                     .foregroundStyle(Color.orange.opacity(0.85))
@@ -498,7 +509,7 @@ public struct OverlayContentView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("正在生成自然口语回答…")
+                    Text(L("正在生成自然口语回答…", "Drafting natural spoken answer..."))
                         .font(.system(size: 14))
                         .foregroundStyle(Color.white.opacity(0.72))
                 }
@@ -523,8 +534,8 @@ public struct OverlayContentView: View {
                 HStack(spacing: 6) {
                     Spacer()
                     let timingParts: [String] = [
-                        entry.firstTokenDisplay.isEmpty ? "" : "首字 \(entry.firstTokenDisplay)",
-                        entry.latencyDisplay.isEmpty ? "" : "全文 \(entry.latencyDisplay)",
+                        entry.firstTokenDisplay.isEmpty ? "" : L("首字 \(entry.firstTokenDisplay)", "TTFT \(entry.firstTokenDisplay)"),
+                        entry.latencyDisplay.isEmpty ? "" : L("全文 \(entry.latencyDisplay)", "Total \(entry.latencyDisplay)"),
                         entry.backendBadge
                     ].filter { !$0.isEmpty }
                     let meta = timingParts.joined(separator: " · ")
@@ -543,7 +554,7 @@ public struct OverlayContentView: View {
                             .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
-                    .help("复制这条参考答案")
+                    .help(L("复制这条参考答案", "Copy this answer"))
                 }
             }
         }
@@ -563,13 +574,13 @@ public struct OverlayContentView: View {
     private func entryStatusBadge(_ entry: TeleprompterEntry) -> some View {
         switch entry.status {
         case .queued:
-            statusChip("排队中", color: .orange)
+            statusChip(L("排队中", "Queued"), color: .orange)
         case .streaming:
-            statusChip("生成中", color: .cyan)
+            statusChip(L("生成中", "Streaming"), color: .cyan)
         case .interrupted:
-            statusChip("已中断", color: .gray)
+            statusChip(L("已中断", "Stopped"), color: .gray)
         case .failed:
-            statusChip("失败", color: .red)
+            statusChip(L("失败", "Failed"), color: .red)
         case .done:
             Text(Self.timeFormatter.string(from: entry.timestamp))
                 .font(.system(size: 10, design: .monospaced))
@@ -594,11 +605,14 @@ public struct OverlayContentView: View {
 
     private var emptyTeleprompterPlaceholder: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("InterviewCue 口语提词就绪")
+            Text(L("InterviewCue 口语提词就绪", "InterviewCue Ready"))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
 
-            Text("• 点击「开始监听」或按 ⌘⇧L 捕获考官语音，停顿后自动按同语种生成口语化回答。\n• 也可直接在下方输入框提问（中/英/粤/日自动同语种口语回复）。\n• 随时按 ⌥Space 隐藏或呼出本悬浮窗。")
+            Text(L(
+                "• 点击「开始监听」或按 ⌘⇧L 捕获考官语音，停顿后自动按同语种生成口语化回答。\n• 也可直接在下方输入框提问（中/英/粤/日自动同语种口语回复）。\n• 随时按 ⌥Space 隐藏或呼出本悬浮窗。",
+                "• Click \"Listen\" or press ⌘⇧L to capture interviewer audio and auto-answer after pauses.\n• Or type/paste a question below (answers match the interviewer's language automatically).\n• Press ⌥Space anytime to hide or show this window."
+            ))
                 .font(.system(size: 12.5))
                 .lineSpacing(4)
                 .foregroundStyle(.white.opacity(0.58))
@@ -607,7 +621,7 @@ public struct OverlayContentView: View {
                 Button {
                     viewModel.openSetup()
                 } label: {
-                    Label("去配置公司岗位与个人简历", systemImage: "slider.horizontal.3")
+                    Label(L("去配置公司岗位与个人简历", "Set up Company, Role & Resume"), systemImage: "slider.horizontal.3")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
@@ -651,7 +665,7 @@ public struct OverlayContentView: View {
                     HStack(spacing: 3) {
                         Image(systemName: viewModel.copiedFeedback ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10))
-                        Text(viewModel.copiedFeedback ? "已复制" : "复制")
+                        Text(viewModel.copiedFeedback ? L("已复制", "Copied") : L("复制", "Copy"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(.white.opacity(viewModel.currentAnswer.isEmpty ? 0.38 : 0.9))
@@ -668,7 +682,7 @@ public struct OverlayContentView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "trash")
                             .font(.system(size: 10))
-                        Text("清空提词")
+                        Text(L("清空提词", "Clear Feed"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(.white.opacity(viewModel.feed.isEmpty ? 0.38 : 0.85))
@@ -678,14 +692,14 @@ public struct OverlayContentView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(viewModel.feed.isEmpty)
-                .help("清空已完成的提词卡片（问答历史仍保留）")
+                .help(L("清空已完成的提词卡片（问答历史仍保留）", "Clear finished cards from feed (saved history stays intact)"))
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         viewModel.isShowingHistory.toggle()
                     }
                 } label: {
-                    Text("历史 (\(viewModel.contextStore.history.count))")
+                    Text(L("历史 (\(viewModel.contextStore.history.count))", "History (\(viewModel.contextStore.history.count))"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(viewModel.isShowingHistory ? Color.accentColor : Color.white.opacity(0.88))
                         .padding(.horizontal, 8)
@@ -703,12 +717,12 @@ public struct OverlayContentView: View {
     private var historyDrawer: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("最近问答记录")
+                Text(L("最近问答记录", "Recent Q&A History"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
                 Spacer()
                 if !viewModel.contextStore.history.isEmpty {
-                    Button("清空历史") {
+                    Button(L("清空历史", "Clear History")) {
                         viewModel.contextStore.clearHistory()
                     }
                     .font(.system(size: 10.5))
@@ -718,7 +732,7 @@ public struct OverlayContentView: View {
             }
 
             if viewModel.contextStore.history.isEmpty {
-                Text("暂无问答历史")
+                Text(L("暂无问答历史", "No saved Q&A history yet"))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.45))
                     .padding(.vertical, 6)
@@ -760,7 +774,7 @@ public struct OverlayContentView: View {
     private var quickAskBar: some View {
         HStack(spacing: 8) {
             TextField(
-                "输入或粘贴考官问题，中/英提问自动同语种口语回答...",
+                L("输入或粘贴考官问题，中/英提问自动同语种口语回答...", "Type or paste a question (auto-matches interviewer language)..."),
                 text: $viewModel.manualQuestionInput
             )
             .textFieldStyle(.plain)
@@ -809,7 +823,7 @@ public struct OverlayContentView: View {
 
     private var teleprompterMetadataBadge: String? {
         if viewModel.agentBridge.state == .streaming {
-            return "生成中 · \(viewModel.contextStore.settings.backend.rawValue)"
+            return "\(L("生成中", "Streaming")) · \(viewModel.contextStore.settings.backend.rawValue)"
         }
         let parts = [viewModel.lastLatencyDisplay, viewModel.lastBackendBadge].filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -818,15 +832,15 @@ public struct OverlayContentView: View {
     private var agentBadgePresentation: (label: String, foreground: Color, background: Color) {
         switch viewModel.agentBridge.state {
         case .ready:
-            return ("🟢 就绪", .green.opacity(0.95), Color.green.opacity(0.16))
+            return (L("🟢 就绪", "🟢 Ready"), .green.opacity(0.95), Color.green.opacity(0.16))
         case .warmingUp:
-            return ("🟡 预热中", .yellow.opacity(0.95), Color.yellow.opacity(0.16))
+            return (L("🟡 预热中", "🟡 Warming"), .yellow.opacity(0.95), Color.yellow.opacity(0.16))
         case .streaming:
-            return ("🔵 生成中", .cyan.opacity(0.95), Color.blue.opacity(0.22))
+            return (L("🔵 生成中", "🔵 Writing"), .cyan.opacity(0.95), Color.blue.opacity(0.22))
         case .error:
-            return ("🔴 错误", .red.opacity(0.95), Color.red.opacity(0.20))
+            return (L("🔴 错误", "🔴 Error"), .red.opacity(0.95), Color.red.opacity(0.20))
         case .idle:
-            return ("⚪ 未预热", .white.opacity(0.75), Color.white.opacity(0.10))
+            return (L("⚪ 未预热", "⚪ Idle"), .white.opacity(0.75), Color.white.opacity(0.10))
         }
     }
 

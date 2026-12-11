@@ -17,7 +17,7 @@ public enum AgentBackendKind: String, Codable, CaseIterable, Identifiable, Senda
         case .claude:
             return "Claude Code (claude)"
         case .ollama:
-            return "Ollama 本地模型"
+            return AppLocalization.t("Ollama 本地模型", "Ollama (Local)")
         }
     }
 
@@ -66,6 +66,35 @@ public enum AgentBackendKind: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
+public struct DiscoveredModel: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let displayName: String?
+    public let detail: String?
+
+    public init(id: String, displayName: String? = nil, detail: String? = nil) {
+        self.id = id
+        self.displayName = displayName
+        self.detail = detail
+    }
+
+    /// Compact pill text shown in the Settings UI.
+    public var pillLabel: String {
+        if let displayName,
+           !displayName.isEmpty,
+           displayName.caseInsensitiveCompare(id) != .orderedSame {
+            return "\(id) (\(displayName))"
+        }
+        return id
+    }
+}
+
+public enum ModelDiscoveryState: Equatable, Sendable {
+    case idle
+    case loading
+    case loaded(count: Int, source: String)
+    case unavailable(reason: String)
+}
+
 public enum AudioSourceMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case systemAudio
     case microphone
@@ -76,11 +105,11 @@ public enum AudioSourceMode: String, Codable, CaseIterable, Identifiable, Sendab
     public var displayName: String {
         switch self {
         case .systemAudio:
-            return "系统音频（考官语音）"
+            return AppLocalization.t("系统音频（考官语音）", "System Audio (Interviewer)")
         case .microphone:
-            return "麦克风"
+            return AppLocalization.t("麦克风", "Microphone")
         case .both:
-            return "系统音频 + 麦克风"
+            return AppLocalization.t("系统音频 + 麦克风", "System Audio + Mic")
         }
     }
 }
@@ -109,13 +138,13 @@ public enum ASRMode: String, Codable, CaseIterable, Identifiable, Sendable {
     public var displayName: String {
         switch self {
         case .zhCN:
-            return "普通话 (zh-CN)"
+            return AppLocalization.t("普通话 (zh-CN)", "Mandarin (zh-CN)")
         case .enUS:
             return "English (en-US)"
         case .zhHK:
-            return "粤语 (zh-HK)"
+            return AppLocalization.t("粤语 (zh-HK)", "Cantonese (zh-HK)")
         case .jaJP:
-            return "日本語 (ja-JP)"
+            return AppLocalization.t("日本語 (ja-JP)", "Japanese (ja-JP)")
         }
     }
 }
@@ -131,13 +160,13 @@ public enum QuickFollowUpKind: String, CaseIterable, Identifiable, Sendable {
     public var displayName: String {
         switch self {
         case .concise30s:
-            return "精简到30秒"
+            return AppLocalization.t("精简到30秒", "Shorten (30s)")
         case .personalExample:
-            return "结合我经历举例"
+            return AppLocalization.t("结合我经历举例", "Add Example")
         case .technicalDepth:
-            return "补充核心细节"
+            return AppLocalization.t("补充核心细节", "More Depth")
         case .flipLanguage:
-            return "中/英切换"
+            return AppLocalization.t("中/英切换", "CN / EN")
         }
     }
 }
@@ -160,6 +189,7 @@ public struct InterviewSettings: Codable, Equatable, Sendable {
     public var overlayOpacity: Double
     public var answerFontSize: Double
     public var excludeFromScreenCapture: Bool
+    public var uiLanguage: UILanguage
 
     public init(
         companyName: String = "",
@@ -178,7 +208,8 @@ public struct InterviewSettings: Codable, Equatable, Sendable {
         pauseThresholdSeconds: Double = 1.4,
         overlayOpacity: Double = 0.94,
         answerFontSize: Double = 17.0,
-        excludeFromScreenCapture: Bool = true
+        excludeFromScreenCapture: Bool = true,
+        uiLanguage: UILanguage = .system
     ) {
         self.companyName = companyName
         self.roleTitle = roleTitle
@@ -197,6 +228,7 @@ public struct InterviewSettings: Codable, Equatable, Sendable {
         self.overlayOpacity = overlayOpacity
         self.answerFontSize = answerFontSize
         self.excludeFromScreenCapture = excludeFromScreenCapture
+        self.uiLanguage = uiLanguage
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -217,6 +249,7 @@ public struct InterviewSettings: Codable, Equatable, Sendable {
         case overlayOpacity
         case answerFontSize
         case excludeFromScreenCapture
+        case uiLanguage
     }
 
     public init(from decoder: Decoder) throws {
@@ -239,6 +272,7 @@ public struct InterviewSettings: Codable, Equatable, Sendable {
         self.overlayOpacity = try container.decodeIfPresent(Double.self, forKey: .overlayOpacity) ?? defaults.overlayOpacity
         self.answerFontSize = try container.decodeIfPresent(Double.self, forKey: .answerFontSize) ?? defaults.answerFontSize
         self.excludeFromScreenCapture = try container.decodeIfPresent(Bool.self, forKey: .excludeFromScreenCapture) ?? defaults.excludeFromScreenCapture
+        self.uiLanguage = try container.decodeIfPresent(UILanguage.self, forKey: .uiLanguage) ?? defaults.uiLanguage
     }
 }
 
@@ -252,15 +286,15 @@ public enum AgentConnectionState: Equatable, Sendable {
     public var statusText: String {
         switch self {
         case .idle:
-            return "未预热"
+            return AppLocalization.t("未预热", "Idle")
         case .warmingUp:
-            return "正在预热本地 Agent…"
+            return AppLocalization.t("正在预热本地 Agent…", "Warming up local agent...")
         case .ready(let backendInfo):
-            return "已就绪 · \(backendInfo)"
+            return AppLocalization.t("已就绪 · \(backendInfo)", "Ready · \(backendInfo)")
         case .streaming:
-            return "正在生成口语提词…"
+            return AppLocalization.t("正在生成口语提词…", "Generating spoken answer...")
         case .error(let message):
-            return "错误: \(message)"
+            return AppLocalization.t("错误: \(message)", "Error: \(message)")
         }
     }
 

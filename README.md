@@ -11,7 +11,8 @@ A small native macOS menu bar app that listens to an interviewer over system aud
 - **Scrolling card feed**: When an interviewer jumps in with a follow-up or interrupts mid-answer, the new question queues up (or merges if it arrives before the first token) instead of wiping out the answer you were reading. Scrolling up pauses auto-follow until you jump back to the bottom.
 - **Live system audio + pause detection**: Captures meeting audio directly via `ScreenCaptureKit` (excluding InterviewCue's own audio, no virtual audio driver needed), with optional microphone or mixed system+mic capture via `AVAudioEngine`. Apple's `Speech` framework transcribes in real time with a 45–57 second rolling task handoff to work around Apple's 60-second recognition limit, filler-word filtering, and an adjustable pause trigger (`0.4s`–`5.0s`, default `1.4s`).
 - **Matches the interviewer's language**: Answers are written as short, first-person spoken paragraphs (roughly 30–45 seconds to say out loud) in whatever language the interviewer used — English, Mandarin, Cantonese, or Japanese. Includes four one-click follow-up buttons: shorten to 30 seconds, add a personal example, go deeper on details, or switch between Chinese and English.
-- **Preloaded context & warm sessions**: Enter the target company, role, interview round, job description, and your background (or import `.pdf`, `.md`, `.txt`, `.rtf`, `.json` files, or point to a local folder via `--add-dir`). For `agy`, InterviewCue keeps a warm `stream-json` process running, auto-discovers available models via `agy models`, strips broken proxy env vars, and recovers automatically if the process crashes. For `Ollama`, it keeps models warm in memory (`keep_alive: 30m`).
+- **Preloaded context & live model detection**: Enter the target company, role, interview round, job description, and your background (or import `.pdf`, `.md`, `.txt`, `.rtf`, `.json` files, or point to a local folder via `--add-dir`). Model selection probes the actual models available on your machine across all four backends (`agy models`, Claude Code's `stream-json` `initialize` response + `~/.claude/settings.json`, Codex's `app-server` / `~/.codex/models_cache.json` + `config.toml`, and Ollama's `/api/tags`).
+- **Bilingual UI (Chinese / English)**: Follows your macOS system language by default and switches live between Chinese and English from the Settings header or menu bar without restarting.
 - **One-click Screen Recording recovery**: If macOS blocks system audio after a local rebuild, both the warning banner and menu bar offer a shortcut to reset the stale TCC entry and relaunch.
 
 ---
@@ -47,7 +48,7 @@ Because GUI `.app` bundles on macOS inherit a minimal `PATH`, InterviewCue autom
 
 - **Meeting apps**: System audio capture works with Zoom, Tencent Meeting, Lark/Feishu, Google Meet, Microsoft Teams, or any browser call that plays through macOS system output.
 - **Speech recognition**: Supports switching between `zh-CN`, `en-US`, `zh-HK`, and `ja-JP` via Apple `SFSpeechRecognizer`, preferring on-device recognition when the system supports it.
-- **UI language**: The in-app interface (menus, buttons, settings) is currently in Chinese, while generated answers mirror whatever language the interviewer speaks.
+- **UI language**: Full Chinese and English UI (`Follow System`, `中文`, `English`), switchable live from Settings or the menu bar. Generated answers independently mirror whatever language the interviewer speaks.
 - **Code signing**: `scripts/bundle_app.sh` defaults to ad-hoc signing (`codesign --sign -`). If you have `CODESIGN_IDENTITY` set, or a keychain certificate named `"InterviewCue Local Dev"` or `"Apple Development"`, the script will sign with that instead.
 
 ---
@@ -60,7 +61,6 @@ Because GUI `.app` bundles on macOS inherit a minimal `PATH`, InterviewCue autom
 4. **Latency depends on the backend you choose**: Cloud-backed CLIs (`agy`, `claude`, `codex`) still hit remote inference servers. In live stress runs, warm `agy` sessions averaged around 5–10 seconds to first token (and cold warm-up takes longer). If you want sub-second first tokens or full offline operation, switch to a small `Ollama` model on Apple Silicon (`qwen2.5:7b` or `gemma3:4b`) and trade off some answer depth.
 5. **Apple `SFSpeechRecognizer` caveats**: You pick one active recognition locale at a time (`zh-CN`, `en-US`, `zh-HK`, or `ja-JP`), so heavy code-switching or strong accents can reduce accuracy. Locales without downloaded offline speech packs require internet access and macOS Dictation enabled. The 45–57s rollover avoids Apple's 60-second hard cutoff, though a long unbroken monologue can still hit a brief seam during handoff. System audio capture also has no speaker diarization — music, browser videos, or other voices playing on your Mac will be transcribed too.
 6. **Source-only release**: No prebuilt `.app` binaries are committed to this repo; build locally with `bash scripts/bundle_app.sh`.
-7. **Chinese UI labels**: All menus, HUD controls, and settings screens are currently written in Chinese (PRs for English localization are welcome).
 
 ---
 
@@ -74,19 +74,22 @@ cd InterviewCue
 # 2. Build (debug)
 swift build
 
-# 3. Run unit tests (22 tests covering stream parsing, prompt rules, model fallback, env sanitization, interjection queueing, and persistence)
+# 3. Run unit tests (stream parsing, live model parsers, bilingual UI, prompt rules, env sanitization, interjection queueing, persistence)
 swift test
 
-# 4. Build and bundle dist/InterviewCue.app (release)
+# 4. (Optional) Probe real detected models across agy / claude / codex / ollama
+swift run InterviewCue --probe-models
+
+# 5. Build and bundle dist/InterviewCue.app (release)
 bash scripts/bundle_app.sh
 
-# 5. (Optional) Headless bilingual smoke test against local agy
+# 6. (Optional) Headless bilingual smoke test against local agy
 ./dist/InterviewCue.app/Contents/MacOS/InterviewCue --smoke-test-agy
 
-# 6. (Optional) Full agent stress test
+# 7. (Optional) Full agent stress test
 ./dist/InterviewCue.app/Contents/MacOS/InterviewCue --stress-test-agent
 
-# 7. Launch the app
+# 8. Launch the app
 open dist/InterviewCue.app
 ```
 

@@ -17,21 +17,27 @@ public enum AgentBridgeError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .cliNotFound(let backend, let searchedPaths):
-            return "未找到 \(backend.displayName) 可执行文件（已检查: \(searchedPaths.joined(separator: ", "))）"
+            return AppLocalization.t(
+                "未找到 \(backend.displayName) 可执行文件（已检查: \(searchedPaths.joined(separator: ", "))）",
+                "Executable for \(backend.displayName) not found (checked: \(searchedPaths.joined(separator: ", ")))"
+            )
         case .processLaunchFailed(let detail):
-            return "启动本地 Agent 失败: \(detail)"
+            return AppLocalization.t("启动本地 Agent 失败: \(detail)", "Failed to start local agent: \(detail)")
         case .unexpectedEOF(let detail):
-            return "本地 Agent 意外退出: \(detail)"
+            return AppLocalization.t("本地 Agent 意外退出: \(detail)", "Local agent exited unexpectedly: \(detail)")
         case .backendError(let message):
             return message
         case .emptyResponse:
-            return "本地 Agent 返回了空内容"
+            return AppLocalization.t("本地 Agent 返回了空内容", "Local agent returned an empty response")
         case .cancelled:
-            return "已取消生成"
+            return AppLocalization.t("已取消生成", "Generation cancelled")
         case .invalidEndpoint(let url):
-            return "无效的服务地址: \(url)"
+            return AppLocalization.t("无效的服务地址: \(url)", "Invalid service endpoint: \(url)")
         case .timeout(let seconds):
-            return "本地 Agent 响应超时（\(seconds) 秒无输出），已在后台重新预热，下一题可正常使用"
+            return AppLocalization.t(
+                "本地 Agent 响应超时（\(seconds) 秒无输出），已在后台重新预热，下一题可正常使用",
+                "Local agent timed out (\(seconds)s without output). Re-warming in the background for the next question."
+            )
         }
     }
 }
@@ -889,9 +895,12 @@ public final class AgentBridge: ObservableObject {
     @Published public private(set) var streamingAnswer: String = ""
     @Published public private(set) var lastLatencyMs: Int? = nil
     @Published public private(set) var detectedCLIs: [AgentBackendKind: String] = [:]
+    @Published public private(set) var discoveredModels: [AgentBackendKind: [DiscoveredModel]] = [:]
+    @Published public private(set) var modelDiscoveryState: [AgentBackendKind: ModelDiscoveryState] = [:]
     @Published public private(set) var availableAgyModels: [String] = []
     @Published public private(set) var modelFallbackNotice: String? = nil
     @Published public private(set) var effectiveAgyModel: String? = nil
+    @Published public private(set) var effectiveResolvedModel: (backend: AgentBackendKind, model: String)? = nil
 
     public var timeouts = AgentTimeoutConfig()
     public private(set) var agySpawnCount: Int = 0
@@ -920,9 +929,8 @@ public final class AgentBridge: ObservableObject {
     private var rewarmTimestamps: [Date] = []
     private var lastAgySettings: InterviewSettings?
 
-    private var agyModelsFetchedAt: Date?
-    private var agyModelsBinaryPath: String?
-    private static let agyModelsCacheTTL: TimeInterval = 600.0
+    private var modelsCacheMeta: [AgentBackendKind: (fetchedAt: Date, binaryKey: String)] = [:]
+    private static let modelsCacheTTL: TimeInterval = 300.0
     private nonisolated static let agyPreferredFallbackModels: [String] = [
         "gemini-4-hydrogen-low",
         "gemini-4-neon-low",
@@ -945,8 +953,8 @@ public final class AgentBridge: ObservableObject {
         detectedCLIs = found
     }
 
-    nonisolated public static func parseAgyModelList(_ output: String) -> [String] {
-        var models: [String] = []
+    nonisolated public static func parseAgyDiscoveredModels(_ output: String) -> [DiscoveredModel] {
+        var models: [DiscoveredModel] = []
         var seen = Set<String>()
         for rawLine in output.components(separatedBy: .newlines) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -960,11 +968,298 @@ public final class AgentBridge: ObservableObject {
             guard !candidate.isEmpty, !candidate.contains(" ") else {
                 continue
             }
+            let trailing = rawLine[rawLine.index(after: tabIndex)...].trimmingCharacters(in: .whitespacesAndNewlines)
             if seen.insert(candidate).inserted {
-                models.append(candidate)
+                models.append(DiscoveredModel(
+                    id: candidate,
+                    displayName: nil,
+                    detail: trailing.isEmpty ? nil : trailing
+                ))
             }
         }
         return models
+    }
+
+    nonisolated public static func parseAgyModelList(_ output: String) -> [String] {
+        parseAgyDiscoveredModels(output).map(\.id)
+    }
+
+    nonisolated public static func parseClaudeInitializeModels(_ line: String) -> [DiscoveredModel] {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return []
+        }
+
+        let rawModels: [[String: Any]]?
+        if let responseObj = root["response"] as? [String: Any],
+           let inner = responseObj["response"] as? [String: Any],
+           let list = inner["models"] as? [[String: Any]] {
+            rawModels = list
+        } else if let responseObj = root["response"] as? [String: Any],
+                  let list = responseObj["models"] as? [[String: Any]] {
+            rawModels = list
+        } else if let list = root["models"] as? [[String: Any]] {
+            rawModels = list
+        } else {
+            rawModels = nil
+        }
+
+        guard let rawModels else { return [] }
+
+        var results: [DiscoveredModel] = []
+        var seen = Set<String>()
+        for item in rawModels {
+            guard let value = (item["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else {
+                continue
+            }
+            let resolved = (item["resolvedModel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawDisplay = (item["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let desc = (item["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let pillDisplay: String?
+            if let resolved, !resolved.isEmpty, resolved.caseInsensitiveCompare(value) != .orderedSame {
+                pillDisplay = resolved
+            } else if let rawDisplay, !rawDisplay.isEmpty,
+                      rawDisplay.caseInsensitiveCompare(value) != .orderedSame,
+                      !rawDisplay.lowercased().hasPrefix("default") {
+                pillDisplay = rawDisplay
+            } else {
+                pillDisplay = nil
+            }
+
+            if seen.insert(value).inserted {
+                results.append(DiscoveredModel(
+                    id: value,
+                    displayName: pillDisplay,
+                    detail: desc ?? resolved ?? rawDisplay
+                ))
+            }
+        }
+        return results
+    }
+
+    nonisolated public static func parseClaudeSettingsModels(data: Data) -> [DiscoveredModel] {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return []
+        }
+
+        var results: [DiscoveredModel] = []
+        var seen = Set<String>()
+        func add(_ raw: String?, detail: String?) {
+            guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
+            if seen.insert(value).inserted {
+                results.append(DiscoveredModel(id: value, displayName: nil, detail: detail))
+            }
+        }
+
+        if let available = root["availableModels"] as? [String] {
+            for item in available {
+                add(item, detail: "availableModels")
+            }
+        }
+        add(root["model"] as? String, detail: "settings.json")
+
+        if let env = root["env"] as? [String: Any] {
+            let orderedKeys = [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL"
+            ]
+            for key in orderedKeys {
+                if let val = env[key] as? String {
+                    add(val, detail: key)
+                }
+            }
+        }
+        return results
+    }
+
+    nonisolated public static func parseClaudeHelpAliases(_ helpOutput: String) -> [DiscoveredModel] {
+        guard let range = helpOutput.range(of: "--model") else { return [] }
+        let snippet = String(helpOutput[range.lowerBound...].prefix(380))
+        guard let regex = try? NSRegularExpression(pattern: #"'([a-zA-Z0-9._-]+)'"#) else { return [] }
+        let nsSnippet = snippet as NSString
+        let matches = regex.matches(in: snippet, range: NSRange(location: 0, length: nsSnippet.length))
+
+        var results: [DiscoveredModel] = []
+        var seen = Set<String>()
+        for match in matches where match.numberOfRanges > 1 {
+            let candidate = nsSnippet.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candidate.isEmpty, seen.insert(candidate).inserted else { continue }
+            results.append(DiscoveredModel(id: candidate, displayName: nil, detail: "claude --help"))
+        }
+        return results
+    }
+
+    nonisolated public static func parseCodexAppServerModels(_ line: String) -> [DiscoveredModel] {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let resultObj = root["result"] as? [String: Any] else {
+            return []
+        }
+
+        let items = (resultObj["data"] as? [[String: Any]]) ?? (resultObj["models"] as? [[String: Any]]) ?? []
+        var results: [DiscoveredModel] = []
+        var seen = Set<String>()
+        for item in items {
+            if (item["hidden"] as? Bool) == true { continue }
+            if let visibility = (item["visibility"] as? String)?.lowercased(), visibility == "hide" { continue }
+            if (item["supported_in_api"] as? Bool) == false { continue }
+
+            let rawID = (item["slug"] as? String)
+                ?? (item["model"] as? String)
+                ?? (item["id"] as? String)
+            guard let id = rawID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { continue }
+            let disp = (item["displayName"] as? String) ?? (item["display_name"] as? String)
+            let desc = item["description"] as? String
+            if seen.insert(id).inserted {
+                results.append(DiscoveredModel(id: id, displayName: disp, detail: desc ?? disp))
+            }
+        }
+        return results
+    }
+
+    nonisolated public static func parseCodexModelsCache(data: Data) -> [DiscoveredModel] {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rawModels = root["models"] as? [[String: Any]] else {
+            return []
+        }
+
+        struct RankedModel {
+            let priority: Int
+            let index: Int
+            let model: DiscoveredModel
+        }
+
+        var ranked: [RankedModel] = []
+        for (idx, item) in rawModels.enumerated() {
+            if (item["supported_in_api"] as? Bool) == false { continue }
+            let visibility = ((item["visibility"] as? String) ?? "list").lowercased()
+            if visibility == "hide" { continue }
+
+            let rawSlug = (item["slug"] as? String) ?? (item["id"] as? String)
+            guard let slug = rawSlug?.trimmingCharacters(in: .whitespacesAndNewlines), !slug.isEmpty else { continue }
+            let displayName = (item["display_name"] as? String) ?? (item["displayName"] as? String)
+            let desc = item["description"] as? String
+            let priority = (item["priority"] as? Int) ?? Int.max
+            ranked.append(RankedModel(
+                priority: priority,
+                index: idx,
+                model: DiscoveredModel(id: slug, displayName: displayName, detail: desc ?? displayName)
+            ))
+        }
+
+        ranked.sort { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            return lhs.index < rhs.index
+        }
+
+        var seen = Set<String>()
+        var results: [DiscoveredModel] = []
+        for entry in ranked where seen.insert(entry.model.id).inserted {
+            results.append(entry.model)
+        }
+        return results
+    }
+
+    nonisolated public static func parseCodexConfigModels(_ toml: String) -> [String] {
+        var topLevel: [String] = []
+        var profileModels: [String] = []
+        var currentSection = ""
+
+        for rawLine in toml.components(separatedBy: .newlines) {
+            let lineWithoutComment: String
+            if let hashIdx = rawLine.firstIndex(of: "#") {
+                lineWithoutComment = String(rawLine[..<hashIdx])
+            } else {
+                lineWithoutComment = rawLine
+            }
+            let trimmed = lineWithoutComment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                currentSection = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                continue
+            }
+
+            guard let eqIdx = trimmed.firstIndex(of: "=") else { continue }
+            let key = trimmed[..<eqIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard key == "model" else { continue }
+
+            var value = trimmed[trimmed.index(after: eqIdx)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if (value.hasPrefix("\"") && value.hasSuffix("\"")) || (value.hasPrefix("'") && value.hasSuffix("'")) {
+                value = String(value.dropFirst().dropLast())
+            }
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { continue }
+
+            if currentSection.isEmpty {
+                topLevel.append(value)
+            } else if currentSection.hasPrefix("profiles.") {
+                profileModels.append(value)
+            }
+        }
+
+        var seen = Set<String>()
+        return (topLevel + profileModels).filter { seen.insert($0).inserted }
+    }
+
+    nonisolated public static func parseOllamaTagsModels(data: Data) -> [DiscoveredModel] {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rawModels = root["models"] as? [[String: Any]] else {
+            return []
+        }
+
+        var results: [DiscoveredModel] = []
+        var seen = Set<String>()
+        for item in rawModels {
+            guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else {
+                continue
+            }
+            if let caps = item["capabilities"] as? [String] {
+                let lowerCaps = Set(caps.map { $0.lowercased() })
+                if lowerCaps.contains("embedding") && !lowerCaps.contains("completion") {
+                    continue
+                }
+            } else if name.lowercased().contains("embed") {
+                continue
+            }
+            let details = item["details"] as? [String: Any]
+            let paramSize = details?["parameter_size"] as? String
+            if seen.insert(name).inserted {
+                results.append(DiscoveredModel(id: name, displayName: nil, detail: paramSize))
+            }
+        }
+        return results
+    }
+
+    nonisolated public static func parseOllamaListOutput(_ output: String) -> [DiscoveredModel] {
+        var results: [DiscoveredModel] = []
+        var seen = Set<String>()
+        for rawLine in output.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.uppercased().hasPrefix("NAME") {
+                continue
+            }
+            guard let firstCol = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init),
+                  !firstCol.isEmpty,
+                  !firstCol.lowercased().contains("embed") else {
+                continue
+            }
+            if seen.insert(firstCol).inserted {
+                results.append(DiscoveredModel(id: firstCol, displayName: nil, detail: "ollama list"))
+            }
+        }
+        return results
     }
 
     nonisolated public static func chooseAgyModel(
@@ -995,34 +1290,277 @@ public final class AgentBridge: ObservableObject {
         return (target, nil)
     }
 
-    public func refreshAgyModels(customBinaryPath: String, force: Bool = false) async -> [String] {
-        guard let binary = Self.resolveBinaryPath(for: .agy, customPath: customBinaryPath) else {
-            return availableAgyModels
-        }
-        if !force,
-           !availableAgyModels.isEmpty,
-           agyModelsBinaryPath == binary,
-           let fetchedAt = agyModelsFetchedAt,
-           Date().timeIntervalSince(fetchedAt) < Self.agyModelsCacheTTL {
-            return availableAgyModels
+    nonisolated public static func chooseModel(
+        for backend: AgentBackendKind,
+        requested: String,
+        available: [DiscoveredModel],
+        excluding: Set<String> = []
+    ) -> (model: String, fallbackFrom: String?) {
+        let ids = available.map(\.id)
+        if backend == .agy {
+            return chooseAgyModel(requested: requested, available: ids, excluding: excluding)
         }
 
-        let env = Self.augmentedEnvironment(customBinaryPath: customBinaryPath)
-        let output = await Self.runOneShotCapture(
-            binaryPath: binary,
-            arguments: ["models"],
-            environment: env,
-            timeoutSeconds: 25.0
-        )
-        if let output {
-            let parsed = Self.parseAgyModelList(output)
-            if !parsed.isEmpty {
-                availableAgyModels = parsed
-                agyModelsFetchedAt = Date()
-                agyModelsBinaryPath = binary
-            }
+        let trimmedRequested = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = trimmedRequested.isEmpty ? backend.defaultModel : trimmedRequested
+        guard !ids.isEmpty else {
+            return (target, nil)
         }
-        return availableAgyModels
+
+        if ids.contains(target) && !excluding.contains(target) {
+            return (target, nil)
+        }
+        if backend == .ollama,
+           let matched = ids.first(where: { ($0 == target || $0.hasPrefix(target + ":")) && !excluding.contains($0) }) {
+            return (matched, nil)
+        }
+
+        switch backend {
+        case .claude:
+            for preferred in ["haiku", "sonnet", "default"] where ids.contains(preferred) && !excluding.contains(preferred) {
+                return (preferred, target)
+            }
+        case .codex, .ollama, .agy:
+            break
+        }
+
+        if let firstAllowed = ids.first(where: { !excluding.contains($0) }) {
+            return (firstAllowed, target)
+        }
+        if let firstAny = ids.first {
+            return (firstAny, target)
+        }
+        return (target, nil)
+    }
+
+    public func refreshModels(
+        for backend: AgentBackendKind,
+        customBinaryPath: String,
+        force: Bool = false
+    ) async -> [DiscoveredModel] {
+        let binaryPath = Self.resolveBinaryPath(for: backend, customPath: customBinaryPath)
+        let cacheKey = binaryPath ?? ""
+        if !force,
+           let cached = discoveredModels[backend],
+           !cached.isEmpty,
+           let meta = modelsCacheMeta[backend],
+           meta.binaryKey == cacheKey,
+           Date().timeIntervalSince(meta.fetchedAt) < Self.modelsCacheTTL {
+            return cached
+        }
+
+        modelDiscoveryState[backend] = .loading
+        let env = Self.augmentedEnvironment(customBinaryPath: customBinaryPath)
+
+        switch backend {
+        case .agy:
+            guard let binary = binaryPath else {
+                modelDiscoveryState[.agy] = .unavailable(reason: AppLocalization.t("未检测到 agy CLI", "agy CLI not found"))
+                return discoveredModels[.agy] ?? []
+            }
+            if let output = await Self.runOneShotCapture(
+                binaryPath: binary,
+                arguments: ["models"],
+                environment: env,
+                timeoutSeconds: 25.0
+            ) {
+                let parsed = Self.parseAgyDiscoveredModels(output)
+                if !parsed.isEmpty {
+                    discoveredModels[.agy] = parsed
+                    availableAgyModels = parsed.map(\.id)
+                    modelsCacheMeta[.agy] = (Date(), cacheKey)
+                    modelDiscoveryState[.agy] = .loaded(count: parsed.count, source: "agy models")
+                    return parsed
+                }
+            }
+            modelDiscoveryState[.agy] = .unavailable(reason: AppLocalization.t("无法获取 agy 模型列表", "Could not fetch agy models"))
+            return discoveredModels[.agy] ?? []
+
+        case .claude:
+            var combined: [DiscoveredModel] = []
+            var sourceLabel = ""
+
+            if let binary = binaryPath {
+                let initReq = #"{"type":"control_request","request_id":"ic_init","request":{"subtype":"initialize"}}"# + "\n"
+                let liveModels = await Self.runStdinJSONProbe(
+                    binaryPath: binary,
+                    arguments: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+                    stdinPayload: initReq,
+                    environment: env,
+                    timeoutSeconds: 8.0
+                ) { line in
+                    Self.parseClaudeInitializeModels(line)
+                }
+                if !liveModels.isEmpty {
+                    combined = liveModels
+                    sourceLabel = "Claude Code CLI"
+                }
+            }
+
+            let claudeDir = (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
+            let settingsPaths = [
+                (claudeDir as NSString).appendingPathComponent("settings.json"),
+                (claudeDir as NSString).appendingPathComponent("settings.local.json")
+            ]
+            var settingsModels: [DiscoveredModel] = []
+            for path in settingsPaths {
+                if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                    settingsModels.append(contentsOf: Self.parseClaudeSettingsModels(data: data))
+                }
+            }
+
+            if combined.isEmpty && !settingsModels.isEmpty {
+                combined = settingsModels
+                sourceLabel = "~/.claude/settings.json"
+            } else if !combined.isEmpty {
+                var seen = Set(combined.map(\.id))
+                for m in settingsModels where m.detail == "availableModels" && seen.insert(m.id).inserted {
+                    combined.append(m)
+                }
+            }
+
+            if combined.isEmpty, let binary = binaryPath,
+               let helpOut = await Self.runOneShotCapture(
+                   binaryPath: binary,
+                   arguments: ["--help"],
+                   environment: env,
+                   timeoutSeconds: 5.0
+               ) {
+                let aliases = Self.parseClaudeHelpAliases(helpOut)
+                if !aliases.isEmpty {
+                    combined = aliases
+                    sourceLabel = "claude --help"
+                }
+            }
+
+            if !combined.isEmpty {
+                discoveredModels[.claude] = combined
+                modelsCacheMeta[.claude] = (Date(), cacheKey)
+                modelDiscoveryState[.claude] = .loaded(count: combined.count, source: sourceLabel)
+                return combined
+            }
+            modelDiscoveryState[.claude] = .unavailable(reason: AppLocalization.t("未检测到 Claude Code CLI 或配置", "Claude Code CLI or settings not found"))
+            return discoveredModels[.claude] ?? []
+
+        case .codex:
+            let codexHome: String
+            if let envHome = env["CODEX_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envHome.isEmpty {
+                codexHome = (envHome as NSString).expandingTildeInPath
+            } else {
+                codexHome = (NSHomeDirectory() as NSString).appendingPathComponent(".codex")
+            }
+
+            let configPath = (codexHome as NSString).appendingPathComponent("config.toml")
+            let configuredModels: [String]
+            if let toml = try? String(contentsOfFile: configPath, encoding: .utf8) {
+                configuredModels = Self.parseCodexConfigModels(toml)
+            } else {
+                configuredModels = []
+            }
+
+            var combined: [DiscoveredModel] = []
+            var sourceLabel = ""
+
+            if let binary = binaryPath {
+                let rpcPayload = """
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"InterviewCue","version":"1.0.0"}}}
+                {"jsonrpc":"2.0","id":2,"method":"model/list","params":{}}
+                """ + "\n"
+                let liveModels = await Self.runStdinJSONProbe(
+                    binaryPath: binary,
+                    arguments: ["app-server"],
+                    stdinPayload: rpcPayload,
+                    environment: env,
+                    timeoutSeconds: 6.0
+                ) { line in
+                    Self.parseCodexAppServerModels(line)
+                }
+                if !liveModels.isEmpty {
+                    combined = liveModels
+                    sourceLabel = "codex app-server"
+                }
+            }
+
+            if combined.isEmpty {
+                let cachePath = (codexHome as NSString).appendingPathComponent("models_cache.json")
+                if let data = try? Data(contentsOf: URL(fileURLWithPath: cachePath)) {
+                    let cached = Self.parseCodexModelsCache(data: data)
+                    if !cached.isEmpty {
+                        combined = cached
+                        sourceLabel = "~/.codex/models_cache.json"
+                    }
+                }
+            }
+
+            if !configuredModels.isEmpty {
+                var reordered: [DiscoveredModel] = []
+                var seen = Set<String>()
+                for cfgID in configuredModels {
+                    if let existing = combined.first(where: { $0.id == cfgID }) {
+                        if seen.insert(existing.id).inserted { reordered.append(existing) }
+                    } else if seen.insert(cfgID).inserted {
+                        reordered.append(DiscoveredModel(id: cfgID, displayName: nil, detail: "config.toml"))
+                    }
+                }
+                for m in combined where seen.insert(m.id).inserted {
+                    reordered.append(m)
+                }
+                combined = reordered
+                if sourceLabel.isEmpty {
+                    sourceLabel = "~/.codex/config.toml"
+                }
+            }
+
+            if !combined.isEmpty {
+                discoveredModels[.codex] = combined
+                modelsCacheMeta[.codex] = (Date(), cacheKey)
+                modelDiscoveryState[.codex] = .loaded(count: combined.count, source: sourceLabel)
+                return combined
+            }
+            modelDiscoveryState[.codex] = .unavailable(reason: AppLocalization.t("未检测到 Codex CLI 或本地模型缓存", "Codex CLI or local models cache not found"))
+            return discoveredModels[.codex] ?? []
+
+        case .ollama:
+            if let url = URL(string: "http://127.0.0.1:11434/api/tags") {
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 3.0
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode) {
+                    let parsed = Self.parseOllamaTagsModels(data: data)
+                    if !parsed.isEmpty {
+                        discoveredModels[.ollama] = parsed
+                        modelsCacheMeta[.ollama] = (Date(), cacheKey)
+                        modelDiscoveryState[.ollama] = .loaded(count: parsed.count, source: "Ollama")
+                        return parsed
+                    }
+                }
+            }
+
+            if let binary = binaryPath,
+               let out = await Self.runOneShotCapture(
+                   binaryPath: binary,
+                   arguments: ["list"],
+                   environment: env,
+                   timeoutSeconds: 5.0
+               ) {
+                let parsed = Self.parseOllamaListOutput(out)
+                if !parsed.isEmpty {
+                    discoveredModels[.ollama] = parsed
+                    modelsCacheMeta[.ollama] = (Date(), cacheKey)
+                    modelDiscoveryState[.ollama] = .loaded(count: parsed.count, source: "ollama list")
+                    return parsed
+                }
+            }
+
+            modelDiscoveryState[.ollama] = .unavailable(reason: AppLocalization.t("未检测到运行中的 Ollama 或已下载对话模型", "No running Ollama chat models detected"))
+            return discoveredModels[.ollama] ?? []
+        }
+    }
+
+    public func refreshAgyModels(customBinaryPath: String, force: Bool = false) async -> [String] {
+        let models = await refreshModels(for: .agy, customBinaryPath: customBinaryPath, force: force)
+        return models.map(\.id)
     }
 
     private func resolveAgyModel(
@@ -1034,8 +1572,12 @@ public final class AgentBridge: ObservableObject {
         let models = await refreshAgyModels(customBinaryPath: settings.customBinaryPath, force: forceRefresh)
         let chosen = Self.chooseAgyModel(requested: requested, available: models, excluding: excluding)
         effectiveAgyModel = chosen.model
+        effectiveResolvedModel = (.agy, chosen.model)
         if let old = chosen.fallbackFrom, old != chosen.model {
-            modelFallbackNotice = "模型 \(old) 已不可用，已自动切换为 \(chosen.model)"
+            modelFallbackNotice = AppLocalization.t(
+                "模型 \(old) 已不可用，已自动切换为 \(chosen.model)",
+                "Model \(old) is unavailable; switched automatically to \(chosen.model)"
+            )
         }
         return chosen.model
     }
@@ -1074,8 +1616,17 @@ public final class AgentBridge: ObservableObject {
             cancelCurrentGeneration()
             claudeSessionID = nil
             claudeFingerprint = nil
-            let model = Self.effectiveModel(for: settings)
             state = .warmingUp
+            let detectedClaude = await refreshModels(for: .claude, customBinaryPath: settings.customBinaryPath)
+            let chosenClaude = Self.chooseModel(for: .claude, requested: Self.effectiveModel(for: settings), available: detectedClaude)
+            let model = chosenClaude.model
+            effectiveResolvedModel = (.claude, model)
+            if let old = chosenClaude.fallbackFrom, old != model {
+                modelFallbackNotice = AppLocalization.t(
+                    "模型 \(old) 已不可用，已自动切换为 \(model)",
+                    "Model \(old) is unavailable; switched automatically to \(model)"
+                )
+            }
             do {
                 let binary = try resolveRequiredBinary(for: .claude, customPath: settings.customBinaryPath)
                 let warmPrompt = InterviewPromptBuilder.buildWarmUpPrompt(settings: settings)
@@ -1100,8 +1651,17 @@ public final class AgentBridge: ObservableObject {
             }
 
         case .codex:
-            let model = Self.effectiveModel(for: settings)
             state = .warmingUp
+            let detectedCodex = await refreshModels(for: .codex, customBinaryPath: settings.customBinaryPath)
+            let chosenCodex = Self.chooseModel(for: .codex, requested: Self.effectiveModel(for: settings), available: detectedCodex)
+            let model = chosenCodex.model
+            effectiveResolvedModel = (.codex, model)
+            if let old = chosenCodex.fallbackFrom, old != model {
+                modelFallbackNotice = AppLocalization.t(
+                    "模型 \(old) 已不可用，已自动切换为 \(model)",
+                    "Model \(old) is unavailable; switched automatically to \(model)"
+                )
+            }
             do {
                 _ = try resolveRequiredBinary(for: .codex, customPath: settings.customBinaryPath)
                 state = .ready(backendInfo: "codex · \(model)")
@@ -1110,8 +1670,17 @@ public final class AgentBridge: ObservableObject {
             }
 
         case .ollama:
-            let model = Self.effectiveModel(for: settings)
             state = .warmingUp
+            let detectedOllama = await refreshModels(for: .ollama, customBinaryPath: settings.customBinaryPath)
+            let chosenOllama = Self.chooseModel(for: .ollama, requested: Self.effectiveModel(for: settings), available: detectedOllama)
+            let model = chosenOllama.model
+            effectiveResolvedModel = (.ollama, model)
+            if let old = chosenOllama.fallbackFrom, old != model {
+                modelFallbackNotice = AppLocalization.t(
+                    "模型 \(old) 已不可用，已自动切换为 \(model)",
+                    "Model \(old) is unavailable; switched automatically to \(model)"
+                )
+            }
             do {
                 try await verifyOllamaReachable(model: model)
                 state = .ready(backendInfo: "ollama · \(model)")
@@ -1653,7 +2222,10 @@ public final class AgentBridge: ObservableObject {
         let now = Date()
         rewarmTimestamps = rewarmTimestamps.filter { now.timeIntervalSince($0) < 120.0 }
         guard rewarmTimestamps.count < 3 else {
-            state = .error("本地 Agent 多次异常退出，请手动点击状态徽章重新预热。")
+            state = .error(AppLocalization.t(
+                "本地 Agent 多次异常退出，请手动点击状态徽章重新预热。",
+                "Local agent exited repeatedly. Click the status badge to re-warm manually."
+            ))
             return
         }
 
@@ -1776,6 +2348,104 @@ public final class AgentBridge: ObservableObject {
         }
     }
 
+    private static func runStdinJSONProbe(
+        binaryPath: String,
+        arguments: [String],
+        stdinPayload: String,
+        environment: [String: String],
+        timeoutSeconds: TimeInterval,
+        matchLine: @escaping @Sendable (String) -> [DiscoveredModel]
+    ) async -> [DiscoveredModel] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: binaryPath)
+                process.arguments = arguments
+                process.environment = environment
+                process.currentDirectoryURL = FileManager.default.temporaryDirectory
+
+                let stdinPipe = Pipe()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                process.standardInput = stdinPipe
+                process.standardOutput = stdoutPipe
+                process.standardError = stderrPipe
+
+                let lock = NSLock()
+                var buffer = Data()
+                var completed = false
+
+                let finish: ([DiscoveredModel]) -> Void = { result in
+                    lock.lock()
+                    guard !completed else {
+                        lock.unlock()
+                        return
+                    }
+                    completed = true
+                    lock.unlock()
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    try? stdinPipe.fileHandleForWriting.close()
+                    if process.isRunning {
+                        process.terminate()
+                    }
+                    continuation.resume(returning: result)
+                }
+
+                stdoutPipe.fileHandleForReading.readabilityHandler = { fh in
+                    let chunk = fh.availableData
+                    if chunk.isEmpty {
+                        fh.readabilityHandler = nil
+                        finish([])
+                        return
+                    }
+                    var lines: [String] = []
+                    lock.lock()
+                    buffer.append(chunk)
+                    while let nl = buffer.firstIndex(of: 0x0A) {
+                        let lineData = buffer.subdata(in: buffer.startIndex..<nl)
+                        buffer.removeSubrange(buffer.startIndex...nl)
+                        if let line = String(data: lineData, encoding: .utf8) {
+                            lines.append(line)
+                        }
+                    }
+                    lock.unlock()
+
+                    for line in lines {
+                        let found = matchLine(line)
+                        if !found.isEmpty {
+                            finish(found)
+                            return
+                        }
+                    }
+                }
+                stderrPipe.fileHandleForReading.readabilityHandler = { fh in
+                    if fh.availableData.isEmpty {
+                        fh.readabilityHandler = nil
+                    }
+                }
+
+                process.terminationHandler = { _ in
+                    finish([])
+                }
+
+                do {
+                    try process.run()
+                    if let payloadData = stdinPayload.data(using: .utf8) {
+                        stdinPipe.fileHandleForWriting.write(payloadData)
+                    }
+                } catch {
+                    finish([])
+                    return
+                }
+
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds) {
+                    finish([])
+                }
+            }
+        }
+    }
+
     private func makeAgyFingerprint(binaryPath: String, model: String, settings: InterviewSettings) -> AgySessionFingerprint {
         let contextText = InterviewPromptBuilder.buildContextBlock(settings: settings)
         return AgySessionFingerprint(
@@ -1801,9 +2471,11 @@ public final class AgentBridge: ObservableObject {
             "-p",
             "--output-format", "stream-json",
             "--verbose",
-            "--include-partial-messages",
-            "--model", model
+            "--include-partial-messages"
         ]
+        if !model.isEmpty && model.lowercased() != "default" {
+            args.append(contentsOf: ["--model", model])
+        }
 
         let trimmedBgDir = backgroundDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
         var isDir: ObjCBool = false
@@ -1985,13 +2657,16 @@ public final class AgentBridge: ObservableObject {
         request.timeoutInterval = 5.0
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw AgentBridgeError.backendError("Ollama 服务未就绪 (HTTP 状态异常)")
+            throw AgentBridgeError.backendError(AppLocalization.t("Ollama 服务未就绪 (HTTP 状态异常)", "Ollama service is not ready (unexpected HTTP status)"))
         }
         if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let models = json["models"] as? [[String: Any]] {
             let names = models.compactMap { $0["name"] as? String }
             if !names.isEmpty && !names.contains(where: { $0 == model || $0.hasPrefix(model + ":") }) {
-                throw AgentBridgeError.backendError("Ollama 已运行，但未找到模型 \(model)。请先执行 `ollama pull \(model)` 或更换模型。")
+                throw AgentBridgeError.backendError(AppLocalization.t(
+                    "Ollama 已运行，但未找到模型 \(model)。请先执行 `ollama pull \(model)` 或更换模型。",
+                    "Ollama is running, but model \(model) was not found. Run `ollama pull \(model)` or pick another model."
+                ))
             }
         }
     }
@@ -2055,10 +2730,10 @@ public final class AgentBridge: ObservableObject {
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw AgentBridgeError.backendError("Ollama 响应无效")
+            throw AgentBridgeError.backendError(AppLocalization.t("Ollama 响应无效", "Invalid Ollama response"))
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw AgentBridgeError.backendError("Ollama 请求失败 (HTTP \(http.statusCode))")
+            throw AgentBridgeError.backendError(AppLocalization.t("Ollama 请求失败 (HTTP \(http.statusCode))", "Ollama request failed (HTTP \(http.statusCode))"))
         }
 
         var accumulated = ""
@@ -2178,6 +2853,12 @@ public final class AgentBridge: ObservableObject {
                 return appCLI
             }
         }
+        if backend == .codex {
+            let appCLI = "/Applications/Codex.app/Contents/Resources/codex"
+            if fm.isExecutableFile(atPath: appCLI) {
+                return appCLI
+            }
+        }
 
         return nil
     }
@@ -2199,7 +2880,11 @@ public final class AgentBridge: ObservableObject {
             "\(home)/.local/bin",
             "/opt/homebrew/bin",
             "/usr/local/bin",
-            "\(home)/.npm-global/bin"
+            "\(home)/.npm-global/bin",
+            "\(home)/.bun/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.cargo/bin",
+            "\(home)/.local/share/pnpm"
         ])
 
         if let envPath = ProcessInfo.processInfo.environment["PATH"] {

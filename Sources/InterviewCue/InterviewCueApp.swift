@@ -14,6 +14,10 @@ enum InterviewCueLauncher {
             let passed = await AgentStressTestRunner.run()
             Foundation.exit(passed ? 0 : 1)
         }
+        if args.contains("--probe-models") {
+            await ModelProbeRunner.run()
+            Foundation.exit(0)
+        }
 
         launchGUI()
     }
@@ -149,5 +153,24 @@ enum SmokeTestRunner {
             ($0.value >= 65 && $0.value <= 90) || ($0.value >= 97 && $0.value <= 122)
         }.count
         return cjkCount > latinCount
+    }
+}
+
+@MainActor
+enum ModelProbeRunner {
+    static func run() async {
+        print("=== InterviewCue Live Model Detection Probe (--probe-models) ===")
+        let bridge = AgentBridge()
+        bridge.refreshDetectedCLIs()
+
+        for backend in AgentBackendKind.allCases {
+            let bin = bridge.detectedCLIs[backend] ?? "not found"
+            let models = await bridge.refreshModels(for: backend, customBinaryPath: "", force: true)
+            let state = bridge.modelDiscoveryState[backend] ?? .idle
+            print("\n[\(backend.rawValue)] binary=\(bin)")
+            print("  state=\(state)")
+            print("  models (\(models.count)): \(models.map(\.pillLabel).joined(separator: ", "))")
+        }
+        fflush(stdout)
     }
 }

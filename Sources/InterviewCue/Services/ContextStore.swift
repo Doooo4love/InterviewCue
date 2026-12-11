@@ -9,9 +9,9 @@ public enum ContextStoreError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unreadableFile(let path):
-            return "无法读取文件: \(path)"
+            return AppLocalization.t("无法读取文件: \(path)", "Unable to read file: \(path)")
         case .directoryNotFound(let path):
-            return "文件夹不存在或无法访问: \(path)"
+            return AppLocalization.t("文件夹不存在或无法访问: \(path)", "Folder does not exist or cannot be accessed: \(path)")
         }
     }
 }
@@ -44,9 +44,11 @@ public final class ContextStore: ObservableObject {
         self.history = []
 
         load()
+        AppLocalization.set(settings.uiLanguage)
     }
 
     public func save() {
+        AppLocalization.set(settings.uiLanguage)
         ensureDirectoryExists()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

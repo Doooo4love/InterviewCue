@@ -50,6 +50,7 @@ public final class AppViewModel: ObservableObject {
     public var onOpenSetupRequested: (() -> Void)?
     public var onListeningStateChanged: ((Bool) -> Void)?
     public var onScreenCaptureExclusionChanged: ((Bool) -> Void)?
+    public var onUILanguageChanged: ((UILanguage) -> Void)?
 
     private var cancellables = Set<AnyCancellable>()
     private var activeGenerationTask: Task<Void, Never>?
@@ -184,7 +185,7 @@ public final class AppViewModel: ObservableObject {
         )
 
         let settings = contextStore.settings
-        let entry = TeleprompterEntry(question: "\(latestDone.question)（\(kind.displayName)）", status: .streaming)
+        let entry = TeleprompterEntry(question: "\(latestDone.question) (\(kind.displayName))", status: .streaming)
         appendEntry(entry)
 
         runGeneration(entryID: entry.id) { [weak self] onDelta in
@@ -327,6 +328,37 @@ public final class AppViewModel: ObservableObject {
         onScreenCaptureExclusionChanged?(exclude)
     }
 
+    /// Updates UI language live across SwiftUI views, services, and macOS menus.
+    public func setUILanguage(_ language: UILanguage) {
+        contextStore.settings.uiLanguage = language
+        AppLocalization.set(language)
+        contextStore.save()
+        onUILanguageChanged?(language)
+    }
+
+    /// Refreshes available models for the currently selected backend, optionally auto-selecting a detected model if the current one is stale.
+    public func refreshModelsForCurrentBackend(force: Bool = false, autoSelectIfStale: Bool = false) {
+        let backend = contextStore.settings.backend
+        let customPath = contextStore.settings.customBinaryPath
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let models = await self.agentBridge.refreshModels(
+                for: backend,
+                customBinaryPath: customPath,
+                force: force
+            )
+            guard autoSelectIfStale,
+                  !models.isEmpty,
+                  self.contextStore.settings.backend == backend else { return }
+            let current = self.contextStore.settings.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosen = AgentBridge.chooseModel(for: backend, requested: current, available: models)
+            if current.isEmpty || chosen.fallbackFrom != nil {
+                self.contextStore.settings.modelName = chosen.model
+                self.contextStore.save()
+            }
+        }
+    }
+
     /// Requests opening the Setup window.
     public func openSetup() {
         onOpenSetupRequested?()
@@ -407,10 +439,16 @@ public final class AppViewModel: ObservableObject {
             .compactMap { $0 }
             .sink { [weak self] notice in
                 guard let self else { return }
-                if let resolved = self.agentBridge.effectiveAgyModel,
-                   !resolved.isEmpty,
-                   self.contextStore.settings.backend == .agy,
-                   self.contextStore.settings.modelName != resolved {
+                if let resolved = self.agentBridge.effectiveResolvedModel,
+                   resolved.backend == self.contextStore.settings.backend,
+                   !resolved.model.isEmpty,
+                   self.contextStore.settings.modelName != resolved.model {
+                    self.contextStore.settings.modelName = resolved.model
+                    self.contextStore.save()
+                } else if let resolved = self.agentBridge.effectiveAgyModel,
+                          !resolved.isEmpty,
+                          self.contextStore.settings.backend == .agy,
+                          self.contextStore.settings.modelName != resolved {
                     self.contextStore.settings.modelName = resolved
                     self.contextStore.save()
                 }

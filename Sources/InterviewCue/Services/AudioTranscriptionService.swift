@@ -443,7 +443,7 @@ public final class AudioTranscriptionService: ObservableObject {
     @Published public private(set) var isListening: Bool = false
     @Published public private(set) var liveTranscript: String = ""
     @Published public private(set) var audioLevel: Float = 0.0
-    @Published public private(set) var permissionStatusText: String = "就绪"
+    @Published public private(set) var permissionStatusText: String = AppLocalization.t("就绪", "Ready")
     @Published public private(set) var errorMessage: String? = nil
     @Published public private(set) var needsScreenCapturePermission: Bool = false
 
@@ -504,12 +504,15 @@ public final class AudioTranscriptionService: ObservableObject {
                 if nsError.domain == SCStreamErrorDomain, nsError.code == SCStreamError.userDeclined.rawValue {
                     self.needsScreenCapturePermission = true
                     self.errorMessage = self.formatScreenCaptureError(error)
-                    self.permissionStatusText = "系统录音权限已撤销"
+                    self.permissionStatusText = AppLocalization.t("系统录音权限已撤销", "Screen Recording revoked")
                     self.stopListening(preserveError: true)
                     return
                 }
-                self.errorMessage = "系统音频临时中断，正在自动重连…（\(error.localizedDescription)）"
-                self.permissionStatusText = "系统音频重连中…"
+                self.errorMessage = AppLocalization.t(
+                    "系统音频临时中断，正在自动重连…（\(error.localizedDescription)）",
+                    "System audio interrupted; reconnecting... (\(error.localizedDescription))"
+                )
+                self.permissionStatusText = AppLocalization.t("系统音频重连中…", "Reconnecting system audio...")
                 self.restartSystemAudioCapture(attempt: 0)
             }
         }
@@ -522,7 +525,7 @@ public final class AudioTranscriptionService: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.isListening else { return }
                 if self.currentSource == .systemAudio || self.currentSource == .both {
-                    self.permissionStatusText = "系统唤醒，正在重连音频…"
+                    self.permissionStatusText = AppLocalization.t("系统唤醒，正在重连音频…", "System woke; reconnecting audio...")
                     self.restartSystemAudioCapture(attempt: 0)
                 }
             }
@@ -551,7 +554,7 @@ public final class AudioTranscriptionService: ObservableObject {
         self.pauseThresholdSeconds = Self.clampedPauseThreshold(pauseThresholdSeconds)
         self.errorMessage = nil
         self.needsScreenCapturePermission = false
-        self.permissionStatusText = "正在检查权限…"
+        self.permissionStatusText = AppLocalization.t("正在检查权限…", "Checking permissions...")
         self.consecutiveRecognitionErrors = 0
 
         let speechAuthorized = await ensureSpeechAuthorization()
@@ -559,13 +562,19 @@ public final class AudioTranscriptionService: ObservableObject {
         guard speechAuthorized else { return }
 
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: asrMode.rawValue)) else {
-            permissionStatusText = "语音识别不可用"
-            errorMessage = "当前系统不支持 \(asrMode.displayName) 语音识别。"
+            permissionStatusText = AppLocalization.t("语音识别不可用", "Speech recognition unavailable")
+            errorMessage = AppLocalization.t(
+                "当前系统不支持 \(asrMode.displayName) 语音识别。",
+                "Speech recognition for \(asrMode.displayName) is not supported on this Mac."
+            )
             return
         }
         guard recognizer.isAvailable else {
-            permissionStatusText = "语音识别暂不可用"
-            errorMessage = "语音识别服务当前不可用（\(asrMode.displayName)），请检查网络连接或「系统设置 -> 键盘 -> 听写」。"
+            permissionStatusText = AppLocalization.t("语音识别暂不可用", "Speech recognition temporarily unavailable")
+            errorMessage = AppLocalization.t(
+                "语音识别服务当前不可用（\(asrMode.displayName)），请检查网络连接或「系统设置 -> 键盘 -> 听写」。",
+                "Speech recognition is currently unavailable (\(asrMode.displayName)). Check your network or System Settings -> Keyboard -> Dictation."
+            )
             return
         }
         self.speechRecognizer = recognizer
@@ -586,15 +595,18 @@ public final class AudioTranscriptionService: ObservableObject {
                 guard listenSessionID == sessionID else { return }
                 guard let mainDisplay = Self.preferredDisplay(from: content.displays) else {
                     needsScreenCapturePermission = true
-                    permissionStatusText = "未找到显示器"
-                    errorMessage = "未能获取主显示器用于系统音频采集，请检查「系统设置 -> 隐私与安全性 -> 录屏与系统录音」权限。"
+                    permissionStatusText = AppLocalization.t("未找到显示器", "Display not found")
+                    errorMessage = AppLocalization.t(
+                        "未能获取主显示器用于系统音频采集，请检查「系统设置 -> 隐私与安全性 -> 录屏与系统录音」权限。",
+                        "Could not access the main display for system audio capture. Check System Settings -> Privacy & Security -> Screen & System Audio Recording."
+                    )
                     return
                 }
                 shareableDisplay = mainDisplay
             } catch {
                 guard listenSessionID == sessionID else { return }
                 needsScreenCapturePermission = true
-                permissionStatusText = "系统录音权限未授权"
+                permissionStatusText = AppLocalization.t("系统录音权限未授权", "Screen Recording permission required")
                 errorMessage = formatScreenCaptureError(error)
                 return
             }
@@ -608,8 +620,11 @@ public final class AudioTranscriptionService: ObservableObject {
             do {
                 try startMicrophoneCapture()
             } catch {
-                errorMessage = "无法启动麦克风采集：\(error.localizedDescription)"
-                permissionStatusText = "麦克风启动失败"
+                errorMessage = AppLocalization.t(
+                    "无法启动麦克风采集：\(error.localizedDescription)",
+                    "Failed to start microphone capture: \(error.localizedDescription)"
+                )
+                permissionStatusText = AppLocalization.t("麦克风启动失败", "Microphone failed")
                 stopListening(preserveError: true)
                 return
             }
@@ -622,7 +637,7 @@ public final class AudioTranscriptionService: ObservableObject {
             } catch {
                 guard listenSessionID == sessionID else { return }
                 needsScreenCapturePermission = true
-                permissionStatusText = "系统录音启动失败"
+                permissionStatusText = AppLocalization.t("系统录音启动失败", "System audio failed")
                 errorMessage = formatScreenCaptureError(error)
                 stopListening(preserveError: true)
                 return
@@ -631,7 +646,7 @@ public final class AudioTranscriptionService: ObservableObject {
 
         guard listenSessionID == sessionID else { return }
         needsScreenCapturePermission = false
-        permissionStatusText = "监听中（\(source.displayName)）"
+        permissionStatusText = AppLocalization.t("监听中（\(source.displayName)）", "Listening (\(source.displayName))")
     }
 
     public func stopListening() {
@@ -714,7 +729,7 @@ public final class AudioTranscriptionService: ObservableObject {
         if !preserveError {
             errorMessage = nil
             needsScreenCapturePermission = false
-            permissionStatusText = "就绪"
+            permissionStatusText = AppLocalization.t("就绪", "Ready")
         }
     }
 
@@ -815,16 +830,25 @@ public final class AudioTranscriptionService: ObservableObject {
             if grantedStatus == .authorized {
                 return true
             }
-            permissionStatusText = "语音识别权限未授权"
-            errorMessage = "请在「系统设置 -> 隐私与安全性 -> 语音识别」中允许 InterviewCue 使用语音识别。"
+            permissionStatusText = AppLocalization.t("语音识别权限未授权", "Speech Recognition not authorized")
+            errorMessage = AppLocalization.t(
+                "请在「系统设置 -> 隐私与安全性 -> 语音识别」中允许 InterviewCue 使用语音识别。",
+                "Allow InterviewCue in System Settings -> Privacy & Security -> Speech Recognition."
+            )
             return false
         case .denied, .restricted:
-            permissionStatusText = "语音识别权限未授权"
-            errorMessage = "请在「系统设置 -> 隐私与安全性 -> 语音识别」中允许 InterviewCue 使用语音识别。"
+            permissionStatusText = AppLocalization.t("语音识别权限未授权", "Speech Recognition not authorized")
+            errorMessage = AppLocalization.t(
+                "请在「系统设置 -> 隐私与安全性 -> 语音识别」中允许 InterviewCue 使用语音识别。",
+                "Allow InterviewCue in System Settings -> Privacy & Security -> Speech Recognition."
+            )
             return false
         @unknown default:
-            permissionStatusText = "语音识别权限未知"
-            errorMessage = "无法确认语音识别权限状态，请在系统设置中检查。"
+            permissionStatusText = AppLocalization.t("语音识别权限未知", "Speech Recognition status unknown")
+            errorMessage = AppLocalization.t(
+                "无法确认语音识别权限状态，请在系统设置中检查。",
+                "Could not verify Speech Recognition permission. Please check System Settings."
+            )
             return false
         }
     }
@@ -839,16 +863,25 @@ public final class AudioTranscriptionService: ObservableObject {
             if granted {
                 return true
             }
-            permissionStatusText = "麦克风权限未授权"
-            errorMessage = "请在「系统设置 -> 隐私与安全性 -> 麦克风」中允许 InterviewCue 访问麦克风。"
+            permissionStatusText = AppLocalization.t("麦克风权限未授权", "Microphone not authorized")
+            errorMessage = AppLocalization.t(
+                "请在「系统设置 -> 隐私与安全性 -> 麦克风」中允许 InterviewCue 访问麦克风。",
+                "Allow InterviewCue in System Settings -> Privacy & Security -> Microphone."
+            )
             return false
         case .denied, .restricted:
-            permissionStatusText = "麦克风权限未授权"
-            errorMessage = "请在「系统设置 -> 隐私与安全性 -> 麦克风」中允许 InterviewCue 访问麦克风。"
+            permissionStatusText = AppLocalization.t("麦克风权限未授权", "Microphone not authorized")
+            errorMessage = AppLocalization.t(
+                "请在「系统设置 -> 隐私与安全性 -> 麦克风」中允许 InterviewCue 访问麦克风。",
+                "Allow InterviewCue in System Settings -> Privacy & Security -> Microphone."
+            )
             return false
         @unknown default:
-            permissionStatusText = "麦克风权限未知"
-            errorMessage = "无法确认麦克风权限状态，请在系统设置中检查。"
+            permissionStatusText = AppLocalization.t("麦克风权限未知", "Microphone status unknown")
+            errorMessage = AppLocalization.t(
+                "无法确认麦克风权限状态，请在系统设置中检查。",
+                "Could not verify Microphone permission. Please check System Settings."
+            )
             return false
         }
     }
@@ -1350,9 +1383,15 @@ public final class AudioTranscriptionService: ObservableObject {
     private func formatScreenCaptureError(_ error: Error) -> String {
         let nsError = error as NSError
         if nsError.domain == SCStreamErrorDomain, nsError.code == SCStreamError.userDeclined.rawValue {
-            return "系统录音未生效：若「录屏与系统录音」里开关已是打开状态，说明旧版本临时签名导致权限失效，请点下方「清理旧授权并重启」后重新开启一次。"
+            return AppLocalization.t(
+                "系统录音未生效：若「录屏与系统录音」里开关已是打开状态，说明旧版本临时签名导致权限失效，请点下方「清理旧授权并重启」后重新开启一次。",
+                "System audio permission is not active. If the toggle in Screen & System Audio Recording already looks ON, a stale ad-hoc signature is blocking it — click \"Reset Permission & Relaunch\" below and enable it once."
+            )
         }
-        return "无法采集系统音频：若已在系统设置中打开开关仍提示此错误，请点「清理旧授权并重启」（或在设置中点「-」移除后重新添加）。（\(error.localizedDescription)）"
+        return AppLocalization.t(
+            "无法采集系统音频：若已在系统设置中打开开关仍提示此错误，请点「清理旧授权并重启」（或在设置中点「-」移除后重新添加）。（\(error.localizedDescription)）",
+            "Cannot capture system audio. If the switch is already ON in System Settings, click \"Reset Permission & Relaunch\" (or remove with \"-\" and re-add). (\(error.localizedDescription))"
+        )
     }
 
     private static func clampedPauseThreshold(_ seconds: Double) -> Double {

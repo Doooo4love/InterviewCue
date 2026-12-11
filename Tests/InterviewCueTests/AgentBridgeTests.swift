@@ -290,6 +290,131 @@ struct AgentBridgeTests {
         #expect(roundTripped.excludeFromScreenCapture == false)
     }
 
+    // MARK: - Bilingual UI & Live Model Discovery Parsers
+
+    @Test("UILanguage round-trips in InterviewSettings and AppLocalization switches cleanly")
+    func uiLanguageRoundTripAndLocalization() throws {
+        let legacyJSON = #"{"companyName":"TestCo"}"#
+        let decodedLegacy = try JSONDecoder().decode(InterviewSettings.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.uiLanguage == .system)
+
+        var custom = InterviewSettings()
+        custom.uiLanguage = .en
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTripped = try JSONDecoder().decode(InterviewSettings.self, from: encoded)
+        #expect(roundTripped.uiLanguage == .en)
+
+        let previous = AppLocalization.current
+        defer { AppLocalization.set(previous == .zhHans ? .zhHans : .en) }
+
+        AppLocalization.set(.zhHans)
+        #expect(AppLocalization.t("开始监听", "Listen") == "开始监听")
+        #expect(QuickFollowUpKind.concise30s.displayName == "精简到30秒")
+
+        AppLocalization.set(.en)
+        #expect(AppLocalization.t("开始监听", "Listen") == "Listen")
+        #expect(QuickFollowUpKind.concise30s.displayName == "Shorten (30s)")
+    }
+
+    @Test("Parse Claude Code initialize response, settings.json, and --help aliases")
+    func parseClaudeModelDiscoverySources() throws {
+        let initLine = """
+        {"type":"control_response","response":{"subtype":"success","request_id":"ic_init","response":{"models":[{"value":"default","resolvedModel":"qwen3.7-plus[1m]","displayName":"Default (recommended)","description":"Use default"},{"value":"opus","resolvedModel":"qwen3.7-plus","displayName":"qwen3.7-plus","description":"Custom Opus"},{"value":"fable","resolvedModel":"qwen3.7-plus","displayName":"qwen3.7-plus","description":"Custom Fable"},{"value":"haiku","resolvedModel":"claude-haiku-4-5","displayName":"Haiku","description":"Fast model"}]}}}
+        """
+        let liveModels = AgentBridge.parseClaudeInitializeModels(initLine)
+        #expect(liveModels.map(\.id) == ["default", "opus", "fable", "haiku"])
+        #expect(liveModels[0].pillLabel == "default (qwen3.7-plus[1m])")
+        #expect(liveModels[3].pillLabel == "haiku (claude-haiku-4-5)")
+
+        let settingsJSON = """
+        {"availableModels":["claude-sonnet-4-6","claude-haiku-4-5"],"model":"sonnet","env":{"ANTHROPIC_DEFAULT_HAIKU_MODEL":"qwen3.7-plus"}}
+        """
+        let settingsModels = AgentBridge.parseClaudeSettingsModels(data: Data(settingsJSON.utf8))
+        #expect(settingsModels.map(\.id) == ["claude-sonnet-4-6", "claude-haiku-4-5", "sonnet", "qwen3.7-plus"])
+
+        let helpText = """
+          --model <model>                       Model for the current session. Provide
+                                                an alias for the latest model (e.g.
+                                                'fable', 'opus', or 'sonnet') or a
+                                                model's full name (e.g. 'claude-fable-5').
+        """
+        let helpAliases = AgentBridge.parseClaudeHelpAliases(helpText)
+        #expect(helpAliases.map(\.id) == ["fable", "opus", "sonnet", "claude-fable-5"])
+    }
+
+    @Test("Parse Codex models_cache.json, config.toml, and app-server model/list")
+    func parseCodexModelDiscoverySources() {
+        let cacheJSON = """
+        {"models":[
+          {"slug":"gpt-6.1-sol","display_name":"GPT-6.1-Sol","visibility":"list","supported_in_api":true,"priority":5},
+          {"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide","supported_in_api":true,"priority":1},
+          {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","supported_in_api":true,"priority":2},
+          {"slug":"gpt-disabled","display_name":"Disabled","visibility":"list","supported_in_api":false,"priority":3}
+        ]}
+        """
+        let cached = AgentBridge.parseCodexModelsCache(data: Data(cacheJSON.utf8))
+        #expect(cached.map(\.id) == ["gpt-6.2-sol", "gpt-6.1-sol"])
+        // Case-insensitive match avoids redundant "gpt-6.2-sol (GPT-6.2-Sol)"
+        #expect(cached[0].pillLabel == "gpt-6.2-sol")
+
+        let configTOML = """
+        # Codex configuration
+        model_reasoning_effort = "xhigh"
+        model_provider = "openai"
+        model = "gpt-6.2-sol"
+
+        [profiles.fast]
+        model = "gpt-6-luna" # inline comment
+        """
+        let configured = AgentBridge.parseCodexConfigModels(configTOML)
+        #expect(configured == ["gpt-6.2-sol", "gpt-6-luna"])
+
+        let rpcLine = """
+        {"jsonrpc":"2.0","id":2,"result":{"data":[{"id":"gpt-6.2-astra","displayName":"GPT-6.2-Astra","hidden":false},{"id":"internal-hidden","hidden":true}]}}
+        """
+        let rpcModels = AgentBridge.parseCodexAppServerModels(rpcLine)
+        #expect(rpcModels.map(\.id) == ["gpt-6.2-astra"])
+    }
+
+    @Test("Parse Ollama /api/tags and ollama list filtering out embedding models")
+    func parseOllamaModelDiscoverySources() {
+        let tagsJSON = """
+        {"models":[
+          {"name":"qwen2.5:7b","details":{"parameter_size":"7.6B"},"capabilities":["completion","tools"]},
+          {"name":"nomic-embed-text:latest","details":{"parameter_size":"137M"},"capabilities":["embedding"]}
+        ]}
+        """
+        let fromTags = AgentBridge.parseOllamaTagsModels(data: Data(tagsJSON.utf8))
+        #expect(fromTags.map(\.id) == ["qwen2.5:7b"])
+        #expect(fromTags[0].detail == "7.6B")
+
+        let listOut = """
+        NAME                       ID              SIZE      MODIFIED
+        qwen2.5:7b                 845dbda0ea48    4.7 GB    3 months ago
+        nomic-embed-text:latest    0a109f422b47    274 MB    3 months ago
+        """
+        let fromList = AgentBridge.parseOllamaListOutput(listOut)
+        #expect(fromList.map(\.id) == ["qwen2.5:7b"])
+    }
+
+    @Test("chooseModel resolves stale models across Claude, Codex, and Ollama")
+    func chooseModelAcrossBackends() {
+        let claudeModels = [DiscoveredModel(id: "default"), DiscoveredModel(id: "opus"), DiscoveredModel(id: "haiku")]
+        let claudeFallback = AgentBridge.chooseModel(for: .claude, requested: "claude-old", available: claudeModels)
+        #expect(claudeFallback.model == "haiku")
+        #expect(claudeFallback.fallbackFrom == "claude-old")
+
+        let codexModels = [DiscoveredModel(id: "gpt-6.2-sol"), DiscoveredModel(id: "gpt-6.2-astra")]
+        let codexFallback = AgentBridge.chooseModel(for: .codex, requested: "gpt-5-codex-mini", available: codexModels)
+        #expect(codexFallback.model == "gpt-6.2-sol")
+        #expect(codexFallback.fallbackFrom == "gpt-5-codex-mini")
+
+        let ollamaModels = [DiscoveredModel(id: "qwen2.5:7b")]
+        let ollamaExact = AgentBridge.chooseModel(for: .ollama, requested: "qwen2.5:7b", available: ollamaModels)
+        #expect(ollamaExact.model == "qwen2.5:7b")
+        #expect(ollamaExact.fallbackFrom == nil)
+    }
+
     // MARK: - Helpers
 
     private func createTestPDF(at url: URL, text: String) throws {
