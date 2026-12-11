@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+*.log
+*.local
+.env
+.env.*
